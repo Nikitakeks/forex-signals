@@ -1,0 +1,36 @@
+name: signals
+on:
+  schedule:
+    - cron: "50 14 * * 1-5"
+    - cron: "*/5 15-19 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Отправить тестовое сообщение в Telegram"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: signals
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python bot.py
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TEST_MODE: ${{ inputs.test }}
+      - name: Save state
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add state.json
+          git diff --cached --quiet || (git commit -m "state update" && git push)
