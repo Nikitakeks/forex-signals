@@ -1,1 +1,1 @@
-{"date": "2026-12-28", "n": 1, "plus": 0, "minus": 0, "ret": 0, "last_sent": {"EURUSD": 1798472700, "GBPUSD": 1798472700, "USDJPY": 1798472700}, "pending": [{"name": "USDJPY", "ticker": "USDJPY=X", "direction": "CALL", "entry": 162.5229949951172, "open_ts": 1798471800, "expire_ts": 1798475400}], "summary_date": "2026-12-25", "reminder_date": ""}
+{"date": "2026-12-28", "n": 1, "plus": 1, "minus": 0, "ret": 0, "last_sent": {"EURUSD": 1798475400, "GBPUSD": 1798475400, "USDJPY": 1798475400}, "pending": [], "summary_date": "2026-12-25", "reminder_date": ""}
