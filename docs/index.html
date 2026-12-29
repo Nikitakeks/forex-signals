@@ -233,7 +233,7 @@ function viewSignals(t){
   h+='<div class="card reveal show"><h2>Открытые сигналы</h2>';
   h+=pen.length?pen.map(p=>'<div class="sig"><div class="name">'+esc(p.name)+
      '</div><div><div class="dir '+(p.direction==="ВВЕРХ"?"up":"down")+'">'+(p.direction==="ВВЕРХ"?"▲ ВВЕРХ":"▼ ВНИЗ")+
-     '</div><div class="left" style="margin-top:4px;text-align:right">закроется через 'p.left_min!=null?p.left_min:Math.max(0,Math.round((p.expire_ts*1000-Date.now())/60000)))+' мин</div></div></div>').join("")
+     '</div><div class="left" style="margin-top:4px;text-align:right">закроется через '+p.left_min+' мин</div></div></div>').join("")
      :'<div class="empty">сейчас открытых сделок нет</div>';
   h+='</div>';
   if(best){
