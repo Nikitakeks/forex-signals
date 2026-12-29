@@ -318,5 +318,12 @@ def main():
 
 if __name__ == "__main__":
     if TEST_MODE:
-        tg_send("чипсы 🍟")
+        state = load_state()
+        SUBSCRIBERS = list(state.get("subscribers", []))
+        if TG_CHAT_ID and TG_CHAT_ID not in SUBSCRIBERS:
+            SUBSCRIBERS.append(TG_CHAT_ID)
+        if SUBSCRIBERS:
+            tg_send("чипсы 🍟")
+        else:
+            print("Получателей нет — проверьте секрет TG_CHAT_ID и Start у бота.")
     main()
