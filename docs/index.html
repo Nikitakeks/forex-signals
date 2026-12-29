@@ -325,7 +325,7 @@ function boot(d){DATA=d;const ok=d&&d.updated;document.getElementById("statusDot
   document.getElementById("statusText").textContent=ok?"бот работает · данные обновляются":"демо-данные";
   updLine();render();}
 try{
-  fetch("stats.json",{cache:"no-store"}).then(r=>{if(!r.ok)throw 0;return r.json();}).then(d=>boot(d))
+  fetch("https://raw.githubusercontent.com/Nikitakes/forex-signals/main/state.json",{cache:"no-store"}).then(r=>{if(!r.ok)throw 0;return r.json();}).then(d=>boot(d))
    .catch(()=>boot(DEMO));
 }catch(e){boot(DEMO);}
 document.addEventListener("DOMContentLoaded",()=>{setTimeout(()=>document.querySelectorAll(".reveal").forEach(e=>e.classList.add("show")),60);});
