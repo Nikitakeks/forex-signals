@@ -321,7 +321,7 @@ function howtoSheet(){
 }
 document.getElementById("howto").addEventListener("click",howtoSheet);
 /* загрузка данных */
-function boot(d){DATA=d;const ok=d&&d.updated;document.getElementById("statusDot").classList.toggle("off",!ok);
+function boot(d){DATA=d;const ok=d&&d.d&&d.date;document.getElementById("statusDot").classList.toggle("off",!ok);
   document.getElementById("statusText").textContent=ok?"бот работает · данные обновляются":"демо-данные";
   updLine();render();}
 try{
