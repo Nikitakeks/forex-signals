@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """Сигнальный бот для GitHub Actions: один запуск = одна проверка.
 Стратегия: Bollinger(20) + RSI(14), M15, экспирация 45 мин.
-Напоминание в 17:50 МСК (с запасом на задержки планировщика),
-окно сигналов: 18:00-22:00 МСК, минимум 10 сигналов в день.
+Напоминание в 17:50 МСК, окно сигналов: 18:00-22:00 МСК, цель 10 сигналов в день.
+Пары: 10 отобранных мажоров и спокойных кроссов.
+Любой, кто нажмёт Start у бота, получает приветствие и сигналы.
+Статистика по каждой паре копится всё время работы и выводится в сводке.
 Состояние хранится в state.json и коммитится в репозиторий."""
 import json
 import os
@@ -10,24 +12,32 @@ import requests
 from datetime import datetime, timedelta, timezone
 
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
-TG_CHAT_ID = int(os.environ.get("TG_CHAT_ID", "0") or 0)
+TG_CHAT_ID = int(os.environ.get("TG_CHAT_ID", "0") or 0)  # владелец
 TEST_MODE = os.environ.get("TEST_MODE", "false").lower() == "true"
-NOTIFY_LOSSES = True   # уведомления о минусах включены
+NOTIFY_LOSSES = True
 
-PAIRS = {"EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDJPY": "USDJPY=X"}
+PAIRS = {
+    "EURUSD": "EURUSD=X", "USDJPY": "USDJPY=X", "GBPUSD": "GBPUSD=X",
+    "USDCHF": "USDCHF=X", "AUDUSD": "AUDUSD=X", "USDCAD": "USDCAD=X",
+    "EURGBP": "EURGBP=X", "EURJPY": "EURJPY=X", "EURCHF": "EURCHF=X",
+    "NZDUSD": "NZDUSD=X",
+}
 INTERVAL = "15m"
 EXPIRE_MIN = 45
 BB_N = 20
-AIM = 10                      # дневная цель сигналов
-GUARD_LAST = 3                # добор на последних N свечах окна
-SESSION_UTC = (15, 19)        # 18:00-22:00 МСК
-SUMMARY_HOUR_UTC = 19         # сводка после 22:00 МСК
-REMINDER_UTC = (14, 50)       # напоминание с 17:50 МСК
-REMINDER_WINDOW_MIN = 25      # ...и до 18:15 МСК на случай задержки планировщика
-MAX_LAG_SEC = 600             # сигнал не шлём, если свеча закрыта давнее 10 минут
+AIM = 10
+GUARD_LAST = 3
+SESSION_UTC = (15, 19)
+SUMMARY_HOUR_UTC = 19
+REMINDER_UTC = (14, 50)
+REMINDER_WINDOW_MIN = 25
+MAX_LAG_SEC = 600
+CLOSE_GRACE_SEC = 120
 STATE_FILE = "state.json"
 LEVELS = [(60, 40, 1.5), (57, 43, 1.45), (55, 45, 1.4), (52, 48, 1.35),
           (50, 50, 1.3), (50, 50, 1.2), (50, 50, 1.1)]
+
+SUBSCRIBERS = []
 
 
 def fetch_chart(ticker):
@@ -74,28 +84,66 @@ def fallback_signal(closes):
 
 
 def close_of_candle(ts_list, closes, candle_open_ts):
-    """Цена закрытия свечи, открывшейся в candle_open_ts."""
     if candle_open_ts in ts_list:
         return closes[ts_list.index(candle_open_ts)]
     return None
 
 
 def fmt_price(name, p):
-    return f"{p:.3f}" if "JPY" in name else f"{p:.5f}"
+    return f"{p:.3f}" if "JPY" in name or "CHF" in name else f"{p:.5f}"
+
+
+def send_to(chat_id, text):
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+            json={"chat_id": chat_id, "text": text},
+            timeout=10,
+        )
+        if r.status_code in (400, 403):
+            print(f"Адресат {chat_id} недоступен ({r.status_code}).")
+            return False
+    except Exception as e:
+        print(f"Telegram недоступен: {e}")
+    return True
 
 
 def tg_send(text):
-    if not TG_TOKEN or not TG_CHAT_ID:
-        print("TG_TOKEN или TG_CHAT_ID не заданы — сообщение не отправлено.")
-        return
+    for chat_id in SUBSCRIBERS:
+        send_to(chat_id, text)
+
+
+def collect_subscribers(state):
+    """Читает сообщения боту: новые люди получают приветствие и сигналы."""
+    global SUBSCRIBERS
     try:
-        requests.post(
-            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-            json={"chat_id": TG_CHAT_ID, "text": text},
+        r = requests.get(
+            f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates",
+            params={"offset": state.get("upd_offset", 0), "timeout": 0},
             timeout=10,
         )
+        data = r.json()
+        if not data.get("ok"):
+            print(f"getUpdates: {data}")
+            return
+        for upd in data.get("result", []):
+            state["upd_offset"] = max(state.get("upd_offset", 0), upd["update_id"] + 1)
+            msg = upd.get("message") or {}
+            chat = msg.get("chat") or {}
+            cid = chat.get("id")
+            if chat.get("type") != "private" or not cid:
+                continue
+            if cid not in state["subscribers"]:
+                state["subscribers"].append(cid)
+                name = msg.get("from", {}).get("first_name", "")
+                send_to(cid, f"Привет, {name}! 👋\n"
+                             f"Я сигнальный бот. Сигналы приходят по будням: "
+                             f"напоминание в 17:50, сессия 18:00-22:00 МСК, "
+                             f"сводка дня в 22:00. Остальное сделаю сам.")
+                print(f"Новый получатель: {cid}")
     except Exception as e:
-        print(f"Telegram недоступен: {e}")
+        print(f"getUpdates error: {e}")
+    SUBSCRIBERS = list(state["subscribers"])
 
 
 def load_state():
@@ -106,7 +154,13 @@ def load_state():
         except Exception:
             pass
     return {"date": "", "n": 0, "plus": 0, "minus": 0, "ret": 0,
-            "last_sent": {}, "pending": [], "summary_date": "", "reminder_date": ""}
+            "last_sent": {}, "pending": [], "summary_date": "", "reminder_date": "",
+            "pair_stats": {}, "subscribers": [], "upd_offset": 0}
+
+
+def pair_wr(ps):
+    d = ps["plus"] + ps["minus"]
+    return ps["plus"] / d * 100 if d else 0.0
 
 
 def main():
@@ -116,6 +170,11 @@ def main():
     print(f"Запуск {now.strftime('%H:%M:%S')} UTC")
 
     state = load_state()
+    state.setdefault("pair_stats", {})
+    state.setdefault("subscribers", [])
+    if TG_CHAT_ID and TG_CHAT_ID not in state["subscribers"]:
+        state["subscribers"].append(TG_CHAT_ID)
+    collect_subscribers(state)
     if state["date"] != today:
         state.update({"date": today, "n": 0, "plus": 0, "minus": 0, "ret": 0})
 
@@ -123,9 +182,6 @@ def main():
         decided = state["plus"] + state["minus"]
         return state["plus"] / decided * 100 if decided else 0.0
 
-    # 0) Напоминание перед сессией — один раз в день,
-    #    отправляем в окне 14:50-15:15 UTC (17:50-18:15 МСК),
-    #    чтобы задержка планировщика не приводила к пропуску
     rem_start = now.replace(hour=REMINDER_UTC[0], minute=REMINDER_UTC[1],
                             second=0, microsecond=0)
     if rem_start <= now < rem_start + timedelta(minutes=REMINDER_WINDOW_MIN):
@@ -138,15 +194,25 @@ def main():
     elif now < rem_start:
         print("До напоминания ещё рано.")
 
-    # 1) Проверка результатов открытых сделок
     for tr in state["pending"][:]:
+        exit_open = tr["expire_ts"] - 15 * 60
+        if ts < exit_open + 15 * 60 + CLOSE_GRACE_SEC:
+            continue
         try:
             ts_list, closes = fetch_chart(tr["ticker"])
         except Exception as e:
             print(f"{tr['name']}: ошибка запроса — {e}")
             continue
-        exit_price = close_of_candle(ts_list, closes, tr["expire_ts"] - 15 * 60)
+        exit_price = close_of_candle(ts_list, closes, exit_open)
         if exit_price is None:
+            if now.timestamp() - tr["expire_ts"] > 86400:
+                state["pending"].remove(tr)
+                state["ret"] += 1
+                ps = state["pair_stats"].setdefault(tr["name"], {"plus": 0, "minus": 0, "ret": 0})
+                ps["ret"] += 1
+                tg_send(f"➖ {tr['name']} | Возврат (нет данных по свече выхода)\n"
+                        f"📊 Сегодня: {state['plus']} плюс / {state['minus']} минус / "
+                        f"{state['ret']} возврат | винрейт {winrate():.1f}%")
             continue
         state["pending"].remove(tr)
         entry = tr["entry"]
@@ -157,12 +223,16 @@ def main():
             verdict, emoji = "В ПЛЮС 🎉", "✅"
         else:
             verdict, emoji = "В МИНУС", "❌"
+        ps = state["pair_stats"].setdefault(tr["name"], {"plus": 0, "minus": 0, "ret": 0})
         if verdict == "ВОЗВРАТ":
             state["ret"] += 1
+            ps["ret"] += 1
         elif verdict == "В ПЛЮС 🎉":
             state["plus"] += 1
+            ps["plus"] += 1
         else:
             state["minus"] += 1
+            ps["minus"] += 1
         if verdict != "В МИНУС" or NOTIFY_LOSSES:
             tg_send(f"{emoji} {tr['name']} | {verdict}\n"
                     f"📥 Вход: {fmt_price(tr['name'], entry)} → "
@@ -172,18 +242,28 @@ def main():
         print(f"{tr['name']} {tr['direction']} -> {verdict} | вход {fmt_price(tr['name'], entry)}, "
               f"закрытие {fmt_price(tr['name'], exit_price)}")
 
-    # 2) Сводка дня — после 22:00 МСК, один раз в сутки
     if now.hour >= SUMMARY_HOUR_UTC and state["summary_date"] != today:
         state["summary_date"] = today
-        tg_send(f"📊 Итоги дня {now.strftime('%d.%m.%Y')}\n"
-                f"🎯 Сигналов: {state['n']}\n"
-                f"✅ Плюс: {state['plus']} | ❌ Минус: {state['minus']} | "
-                f"➖ Возврат: {state['ret']}\n"
-                f"📈 Винрейт: {winrate():.1f}% (без учёта возвратов)\n"
-                f"⏳ В обработке: {len(state['pending'])}")
+        rows = sorted(state["pair_stats"].items(), key=lambda kv: -pair_wr(kv[1]))
+        top = [f"🏆 {name}: {ps['plus']}/{ps['plus'] + ps['minus']} "
+               f"({pair_wr(ps):.0f}%)" for name, ps in rows
+               if ps["plus"] + ps["minus"] >= 3][:5]
+        worst = [f"💀 {name}: {ps['plus']}/{ps['plus'] + ps['minus']} "
+                 f"({pair_wr(ps):.0f}%)" for name, ps in reversed(rows)
+                 if ps["plus"] + ps["minus"] >= 3][:3]
+        msg = (f"📊 Итоги дня {now.strftime('%d.%m.%Y')}\n"
+               f"🎯 Сигналов: {state['n']}\n"
+               f"✅ Плюс: {state['plus']} | ❌ Минус: {state['minus']} | "
+               f"➖ Возврат: {state['ret']}\n"
+               f"📈 Винрейт: {winrate():.1f}% (без учёта возвратов)\n"
+               f"⏳ В обработке: {len(state['pending'])}")
+        if top:
+            msg += "\n\nЛучшие пары (за всё время):\n" + "\n".join(top)
+        if worst:
+            msg += "\n\nХудшие пары:\n" + "\n".join(worst)
+        tg_send(msg)
         print("Сводка дня отправлена.")
 
-    # 3) Поиск сигналов — только в окне 15:00-19:00 UTC
     if SESSION_UTC[0] <= now.hour < SESSION_UTC[1]:
         total = (SESSION_UTC[1] - SESSION_UTC[0]) * 60
         elapsed = (now.hour - SESSION_UTC[0]) * 60 + now.minute
@@ -198,14 +278,13 @@ def main():
                 continue
             if len(closes) < BB_N + 15:
                 continue
-            # последняя ЗАКРЫТАЯ свеча (последняя в списке ещё формируется)
             i = len(ts_list) - 2 if ts_list[-1] + 15 * 60 > ts else len(ts_list) - 1
             if i < 0:
                 continue
-            cc = ts_list[i] + 15 * 60  # момент закрытия этой свечи
+            cc = ts_list[i] + 15 * 60
             if state["last_sent"].get(name) == cc:
                 continue
-            state["last_sent"][name] = cc  # каждую свечу обрабатываем один раз
+            state["last_sent"][name] = cc
             if ts - cc > MAX_LAG_SEC:
                 print(f"{name}: свеча закрыта более 10 мин назад — пропуск")
                 continue
@@ -234,10 +313,10 @@ def main():
 
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False)
-    print("Состояние сохранено.")
+    print(f"Состояние сохранено. Получателей: {len(state['subscribers'])}.")
 
 
 if __name__ == "__main__":
     if TEST_MODE:
-        tg_send("✅ Проверка связи — бот подключён!")
+        tg_send("чипсы 🍟")
     main()
