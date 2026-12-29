@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """Сигнальный бот для GitHub Actions: один запуск = одна проверка.
 Стратегия: Bollinger(20) + RSI(14), M15, экспирация 45 мин.
-Напоминание в 17:50 МСК, окно сигналов: 18:00-22:00 МСК, минимум 10 сигналов в день.
-Уведомления обо всех исходах: плюс, минус, возврат. Сводка дня после 22:00 МСК.
+Напоминание в 17:50 МСК (с запасом на задержки планировщика),
+окно сигналов: 18:00-22:00 МСК, минимум 10 сигналов в день.
 Состояние хранится в state.json и коммитится в репозиторий."""
 import json
 import os
 import requests
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
 TG_CHAT_ID = int(os.environ.get("TG_CHAT_ID", "0") or 0)
@@ -22,7 +22,8 @@ AIM = 10                      # дневная цель сигналов
 GUARD_LAST = 3                # добор на последних N свечах окна
 SESSION_UTC = (15, 19)        # 18:00-22:00 МСК
 SUMMARY_HOUR_UTC = 19         # сводка после 22:00 МСК
-REMINDER_UTC = (14, 50)       # напоминание в 17:50 МСК
+REMINDER_UTC = (14, 50)       # напоминание с 17:50 МСК
+REMINDER_WINDOW_MIN = 25      # ...и до 18:15 МСК на случай задержки планировщика
 MAX_LAG_SEC = 600             # сигнал не шлём, если свеча закрыта давнее 10 минут
 STATE_FILE = "state.json"
 LEVELS = [(60, 40, 1.5), (57, 43, 1.45), (55, 45, 1.4), (52, 48, 1.35),
@@ -122,12 +123,20 @@ def main():
         decided = state["plus"] + state["minus"]
         return state["plus"] / decided * 100 if decided else 0.0
 
-    # 0) Напоминание перед сессией — один раз в день
-    if (now.hour == REMINDER_UTC[0] and now.minute >= REMINDER_UTC[1]
-            and state.get("reminder_date") != today):
-        state["reminder_date"] = today
-        tg_send("⏰ 17:50 | Открывай Pocket Option — сессия через 10 минут! 🕙")
-        print("Напоминание отправлено.")
+    # 0) Напоминание перед сессией — один раз в день,
+    #    отправляем в окне 14:50-15:15 UTC (17:50-18:15 МСК),
+    #    чтобы задержка планировщика не приводила к пропуску
+    rem_start = now.replace(hour=REMINDER_UTC[0], minute=REMINDER_UTC[1],
+                            second=0, microsecond=0)
+    if rem_start <= now < rem_start + timedelta(minutes=REMINDER_WINDOW_MIN):
+        if state.get("reminder_date") != today:
+            state["reminder_date"] = today
+            tg_send("⏰ 17:50 | Открывай Pocket Option — сессия через 10 минут! 🕙")
+            print("Напоминание отправлено.")
+        else:
+            print("Напоминание уже отправлено сегодня.")
+    elif now < rem_start:
+        print("До напоминания ещё рано.")
 
     # 1) Проверка результатов открытых сделок
     for tr in state["pending"][:]:
